@@ -1,0 +1,30 @@
+name: Resolve lockfile
+on:
+  push:
+    branches:
+      - security/next-update
+    paths:
+      - package.json
+      - .github/workflows/resolve.yml
+permissions:
+  contents: write
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --package-lock-only --ignore-scripts --no-audit
+      - name: Commit lockfile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          sha=$(gh api "repos/$REPOSITORY/contents/package-lock.json?ref=$BRANCH" --jq .sha)
+          base64 -w0 package-lock.json > "$RUNNER_TEMP/lock-base64"
+          gh api --method PUT "repos/$REPOSITORY/contents/package-lock.json" -f message='Resolve patched dependencies' -f "branch=$BRANCH" -f "sha=$sha" -F "content=@$RUNNER_TEMP/lock-base64" --jq .commit.sha
