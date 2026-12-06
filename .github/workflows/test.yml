@@ -1,0 +1,78 @@
+name: Test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run build
+      - run: npm install --no-save --package-lock=false --ignore-scripts playwright@1.55.1
+      - run: npx playwright install chromium
+      - name: Exercise the application and raffle endpoint
+        run: |
+          npm run start > "$RUNNER_TEMP/raffle.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent http://127.0.0.1:3000/ -o /dev/null
+          curl --fail --silent 'http://127.0.0.1:3000/api/chose-winner?participants=Alice' -o "$RUNNER_TEMP/result.json"
+          node -e 'const fs = require("fs"); const value = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); if (JSON.stringify(value) !== JSON.stringify([["Alice", 4001]])) process.exit(1)' "$RUNNER_TEMP/result.json"
+          status=$(curl --silent --output /dev/null --write-out '%{http_code}' 'http://127.0.0.1:3000/api/chose-winner')
+          test "$status" = 500
+          node <<'NODE'
+          const { chromium } = require('playwright')
+          const assert = require('node:assert/strict')
+
+          ;(async () => {
+            const browser = await chromium.launch({ headless: true })
+            try {
+              const page = await browser.newPage()
+              const errors = []
+              page.on('pageerror', error => errors.push(error.message))
+              await page.route('**/*', route => {
+                const url = new URL(route.request().url())
+                return url.hostname === '127.0.0.1' ? route.continue() : route.abort()
+              })
+              await page.goto('http://127.0.0.1:3000/', { waitUntil: 'networkidle' })
+              await page.getByPlaceholder('list of participants').fill('Alice')
+              const response = page.waitForResponse(res => {
+                const url = new URL(res.url())
+                return url.pathname === '/api/chose-winner' && url.searchParams.get('participants') === 'Alice'
+              })
+              await page.getByRole('button', { name: 'go' }).click()
+              const result = await response
+              assert.equal(result.status(), 200)
+              assert.deepEqual(await result.json(), [['Alice', 4001]])
+              const winner = page.locator('div.justify-self-end.text-2xl')
+              await winner.waitFor({ state: 'visible' })
+              assert.equal((await winner.textContent()).replace(/\s+/g, ' ').trim(), 'The winner is player Alice with 4001 points')
+              assert.deepEqual(errors, [])
+            } finally {
+              await browser.close()
+            }
+          })().catch(error => {
+            console.error(error)
+            process.exitCode = 1
+          })
+          NODE
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm audit
