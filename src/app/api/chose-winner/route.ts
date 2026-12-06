@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 
-export async function GET(request: NextRequest, response: Response) {
+export async function GET(request: NextRequest) {
   const participants = request.nextUrl.searchParams.get("participants");
   if (!participants) {
     return new Response("", { status: 500 });
